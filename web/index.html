@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>雲端共同記帳</title>
+  <meta name="description" content="多人共同記帳與分帳拆帳工具，支援 iPhone 主畫面、離線快取與收據照片上傳 Google 雲端" />
+  <meta name="theme-color" content="#0F766E" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="共同記帳" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <div class="app-container">
+    <!-- 頂部狀態列 -->
+    <header class="top-header">
+      <div class="brand-area">
+        <h1 id="header-ledger-name" class="ledger-title">雲端共同記帳</h1>
+        <span id="header-member-label" class="member-indicator">目前身分：成員 A</span>
+      </div>
+      <div class="header-actions">
+        <button id="btn-sync" type="button" class="sync-pill" title="點擊立即同步雲端">
+          <span id="sync-icon">⚙️</span>
+          <span id="sync-text">本機模式</span>
+        </button>
+        <button id="btn-open-settings" type="button" class="icon-btn" aria-label="設定與雲端連線">⚙️</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- 分頁 1：記帳 -->
+      <section id="tab-entry" class="tab-panel active">
+        <div class="card">
+          <div id="entry-edit-banner" style="display:none; justify-content:space-between; align-items:center; background:var(--warning-soft); color:var(--warning); padding:8px 12px; border-radius:8px; margin-bottom:12px; font-size:13px; font-weight:700;">
+            <span>✏️ 正在編輯既有帳務</span>
+            <button id="btn-cancel-edit" type="button" class="secondary-btn" style="padding:4px 10px; font-size:12px;">取消編輯</button>
+          </div>
+
+          <div class="segmented" role="tablist">
+            <button type="button" class="seg-btn active" data-tx-type="expense">支出</button>
+            <button type="button" class="seg-btn" data-tx-type="settle">結算還款</button>
+            <button type="button" class="seg-btn" data-tx-type="income">收入</button>
+          </div>
+
+          <div class="amount-box">
+            <span id="entry-currency" class="currency-prefix">NT$</span>
+            <input
+              id="input-amount"
+              class="amount-input"
+              type="number"
+              inputmode="decimal"
+              step="any"
+              min="0"
+              placeholder="0"
+            />
+          </div>
+
+          <!-- 分類選擇（支出與收入時顯示） -->
+          <div id="section-category">
+            <span class="section-label">選擇分類</span>
+            <div id="category-grid" class="category-grid"></div>
+          </div>
+
+          <!-- 付款人／還款人 -->
+          <div>
+            <span id="label-paid-by" class="section-label">誰先付錢（墊付／支付人）</span>
+            <div id="payer-chips" class="chip-row"></div>
+          </div>
+
+          <!-- 結算對象（僅結算還款顯示） -->
+          <div id="section-settle-to" style="display:none;">
+            <span class="section-label">還款給誰（收款人）</span>
+            <div id="receiver-chips" class="chip-row"></div>
+          </div>
+
+          <!-- 分攤方式（僅支出顯示） -->
+          <div id="section-split">
+            <span class="section-label">分攤方式</span>
+            <div id="split-mode-chips" class="chip-row">
+              <button type="button" class="chip selected" data-split-mode="default_ratio">預設比例</button>
+              <button type="button" class="chip" data-split-mode="equal">勾選均分</button>
+              <button type="button" class="chip" data-split-mode="exact">自訂金額</button>
+              <button type="button" class="chip" data-split-mode="self">個人獨享</button>
+            </div>
+            <div id="split-detail-area" class="split-preview-box"></div>
+          </div>
+
+          <!-- 日期與備註 -->
+          <div class="form-row-2">
+            <input id="input-date" type="date" class="text-input" />
+            <input id="input-note" type="text" class="text-input" placeholder="備註（選填，如：全聯買菜）" />
+          </div>
+
+          <!-- 收據拍照／上傳 -->
+          <div class="receipt-upload-bar">
+            <label class="upload-label-btn" for="input-receipt-file">
+              <span>📷 拍收據 / 選照片</span>
+            </label>
+            <input
+              id="input-receipt-file"
+              type="file"
+              accept="image/*"
+              style="display:none;"
+            />
+            <span id="receipt-hint-text" style="font-size:12px; color:var(--text-muted);">自動壓縮上傳雲端硬碟</span>
+          </div>
+
+          <div id="receipt-preview-wrap" class="receipt-thumb-wrap" style="display:none;">
+            <img id="receipt-preview-img" class="receipt-thumb" alt="收據預覽" />
+            <div style="flex:1; min-width:0;">
+              <div id="receipt-preview-info" style="font-size:13px; font-weight:600;">已附加收據照片</div>
+              <div style="font-size:12px; color:var(--text-muted);">點擊縮圖可放大檢視</div>
+            </div>
+            <button id="btn-remove-receipt" type="button" class="danger-btn" style="padding:6px 10px; font-size:12px;">移除</button>
+          </div>
+
+          <div style="display:flex; gap:10px;">
+            <button id="btn-delete-tx" type="button" class="danger-btn" style="display:none; flex:0 0 auto;">刪除</button>
+            <button id="btn-submit-tx" type="button" class="primary-btn">儲存這一筆</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 分頁 2：明細 -->
+      <section id="tab-history" class="tab-panel">
+        <div class="month-bar">
+          <button id="btn-hist-prev" type="button" class="secondary-btn" style="padding:5px 11px;">◀</button>
+          <span id="hist-month-label" class="month-label">2026-12</span>
+          <div style="display:flex; gap:6px;">
+            <button id="btn-hist-all" type="button" class="secondary-btn" style="padding:5px 9px; font-size:12px;">全部</button>
+            <button id="btn-hist-next" type="button" class="secondary-btn" style="padding:5px 11px;">▶</button>
+          </div>
+        </div>
+
+        <div class="filter-grid">
+          <select id="filter-member" class="select-input">
+            <option value="all">全部成員</option>
+          </select>
+          <select id="filter-category" class="select-input">
+            <option value="all">全部分類</option>
+          </select>
+        </div>
+        <div style="margin-bottom:12px;">
+          <input id="filter-search" type="search" class="text-input" placeholder="🔍 搜尋備註、分類或金額..." />
+        </div>
+
+        <div id="history-list"></div>
+      </section>
+
+      <!-- 分頁 3：分帳結算 -->
+      <section id="tab-split" class="tab-panel">
+        <div class="card">
+          <h2 style="margin:0 0 6px; font-size:16px;">⚡ 最佳結算建議（最少轉帳次數）</h2>
+          <p style="margin:0 0 12px; font-size:12px; color:var(--text-muted);">
+            系統累計所有未結算墊付款，點擊「一鍵結算」即可記錄還款（不重複計入消費支出）。
+          </p>
+          <div id="settlement-suggestions"></div>
+        </div>
+
+        <div class="card">
+          <h2 style="margin:0 0 8px; font-size:16px;">👥 各成員累計墊付與淨餘額</h2>
+          <div id="member-balances-list"></div>
+        </div>
+      </section>
+
+      <!-- 分頁 4：統計與預算 -->
+      <section id="tab-stats" class="tab-panel">
+        <div class="month-bar">
+          <button id="btn-stats-prev" type="button" class="secondary-btn" style="padding:5px 11px;">◀</button>
+          <span id="stats-month-label" class="month-label">2026-12</span>
+          <button id="btn-stats-next" type="button" class="secondary-btn" style="padding:5px 11px;">▶</button>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <select id="stats-perspective" class="select-input">
+            <option value="all">📊 視角：全體共同總支出</option>
+          </select>
+        </div>
+
+        <div id="stats-summary-card" class="card"></div>
+
+        <div class="card">
+          <h2 style="margin:0 0 12px; font-size:16px;">📂 分類支出與月預算進度</h2>
+          <div id="stats-category-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 底部導覽列 -->
+    <nav class="bottom-nav" aria-label="主選單">
+      <div class="bottom-nav-inner">
+        <button type="button" class="nav-btn active" data-tab="tab-entry">
+          <span class="nav-icon">➕</span>
+          <span>記帳</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="tab-history">
+          <span class="nav-icon">📋</span>
+          <span>明細</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="tab-split">
+          <span class="nav-icon">⚖️</span>
+          <span>分帳</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="tab-stats">
+          <span class="nav-icon">📊</span>
+          <span>統計</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- 設定與雲端連線 Modal -->
+  <div id="modal-settings" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>⚙️ 雲端連線與帳本設定</h2>
+        <button id="btn-close-settings" type="button" class="secondary-btn" style="padding:5px 12px;">關閉</button>
+      </div>
+
+      <!-- 本機身分選擇 -->
+      <div class="card" style="padding:14px;">
+        <span class="section-label">🙋 這支 iPhone 是誰在使用？（記帳預設付款人）</span>
+        <select id="select-my-member" class="select-input"></select>
+      </div>
+
+      <!-- Google 雲端連線 -->
+      <div class="card" style="padding:14px;">
+        <span class="section-label">☁️ Google 試算表 &amp; 雲端硬碟連線 (GAS API)</span>
+        <div style="margin-bottom:8px;">
+          <input id="cfg-api-url" type="url" class="text-input" placeholder="https://script.google.com/macros/s/.../exec" />
+        </div>
+        <div style="margin-bottom:10px;">
+          <input id="cfg-passcode" type="password" class="text-input" placeholder="帳本通行碼" />
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button id="btn-save-connect" type="button" class="primary-btn" style="flex:1;">儲存並連線同步</button>
+        </div>
+
+        <hr style="border:none; border-top:1px solid var(--border); margin:14px 0;" />
+        <span class="section-label">🔗 邀請伴侶／旅伴一起記帳（免設複雜權限）</span>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+          <button id="btn-copy-invite" type="button" class="secondary-btn" style="flex:1;">複製專屬邀請連結</button>
+          <button id="btn-paste-token" type="button" class="secondary-btn" style="flex:1;">貼上邀請碼匯入</button>
+        </div>
+        <div style="font-size:12px; color:var(--text-muted);">
+          小提示：iPhone「加入主畫面」後若顯示未連線，可先點「複製專屬邀請連結」，再進主畫面 App 點「貼上邀請碼匯入」即可秒連！
+        </div>
+      </div>
+
+      <!-- 帳本名稱與成員權重設定 -->
+      <div class="card" style="padding:14px;">
+        <span class="section-label">👥 帳本名稱與成員設定（預設分攤比例）</span>
+        <div style="margin-bottom:10px;">
+          <input id="cfg-ledger-name" type="text" class="text-input" placeholder="帳本名稱（如：我們的共同帳本）" />
+        </div>
+        <div id="cfg-members-editor"></div>
+        <div style="display:flex; gap:8px; margin-top:10px;">
+          <button id="btn-add-member" type="button" class="secondary-btn">+ 新增成員</button>
+          <button id="btn-save-ledger-cfg" type="button" class="primary-btn" style="flex:1;">儲存成員與預算至雲端</button>
+        </div>
+      </div>
+
+      <!-- 分類每月預算編輯 -->
+      <div class="card" style="padding:14px;">
+        <span class="section-label">💰 支出分類與每月預算上限（0 代表不設限）</span>
+        <div id="cfg-categories-editor"></div>
+        <button id="btn-add-category" type="button" class="secondary-btn" style="margin-top:8px;">+ 新增支出分類</button>
+      </div>
+
+      <!-- 匯出 CSV 備份 -->
+      <div class="card" style="padding:14px;">
+        <span class="section-label">📥 資料備份</span>
+        <button id="btn-export-csv" type="button" class="secondary-btn" style="width:100%;">匯出本機帳務明細 CSV</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 收據照片放大預覽燈箱 Modal -->
+  <div id="modal-receipt" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="receipt-modal-title">🧾 收據照片預覽</h2>
+        <button id="btn-close-receipt" type="button" class="secondary-btn" style="padding:5px 12px;">關閉</button>
+      </div>
+      <div id="receipt-modal-loading" class="empty-hint" style="display:none;">正在從 Google 雲端硬碟載入收據影像...</div>
+      <img id="receipt-modal-img" class="receipt-full-img" alt="收據大圖" style="display:none;" />
+      <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center;">
+        <a id="receipt-drive-link" href="#" target="_blank" rel="noopener" style="font-size:13px; color:var(--primary); display:none;">在 Google 雲端硬碟開啟原檔 ↗</a>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

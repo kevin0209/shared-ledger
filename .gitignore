@@ -1,0 +1,18 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Python / Test cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local scratch / secrets (never commit personal URLs or passcodes)
+.env
+.env.*
+local-config.json
+tmp/
