@@ -1540,6 +1540,18 @@ function bindDomEvents() {
     showToast('🙋 已切換本機預設成員身分');
   });
 
+  document.getElementById('btn-copy-gas-code').addEventListener('click', async () => {
+    try {
+      const res = await fetch('./Code.gs.txt');
+      if (!res.ok) throw new Error('讀取程式碼檔案失敗');
+      const codeText = await res.text();
+      await navigator.clipboard.writeText(codeText);
+      showToast('📋 已複製完整後端程式碼！請至 Google 試算表 Apps Script 貼上', 3800);
+    } catch (err) {
+      showToast(`⚠️ 複製失敗：${err.message || '請改由 GitHub gas/Code.gs 複製'}`);
+    }
+  });
+
   document.getElementById('btn-save-connect').addEventListener('click', async () => {
     const apiUrl = document.getElementById('cfg-api-url').value.trim();
     const passcode = document.getElementById('cfg-passcode').value;

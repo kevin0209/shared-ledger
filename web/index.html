@@ -242,6 +242,21 @@
           <button id="btn-save-connect" type="button" class="primary-btn" style="flex:1;">儲存並連線同步</button>
         </div>
 
+        <details style="margin-top:12px; background:var(--surface-alt); border:1px solid var(--border); border-radius:10px; padding:10px 12px; font-size:13px;">
+          <summary style="cursor:pointer; font-weight:700; color:var(--primary);">📖 首次建立 Google 試算表雲端？（點此一鍵複製後端腳本）</summary>
+          <div style="margin-top:10px; line-height:1.6;">
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+              <button id="btn-copy-gas-code" type="button" class="primary-btn" style="flex:1; padding:9px 12px; font-size:13px;">📋 1. 一鍵複製後端程式碼</button>
+              <a href="https://sheets.new" target="_blank" rel="noopener" class="secondary-btn" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">📊 2. 新增試算表 ↗</a>
+            </div>
+            <ol style="margin:0; padding-left:18px; color:var(--text-muted); font-size:12px;">
+              <li>在電腦瀏覽器打開試算表，點選上方「<b>擴充功能 &gt; Apps Script</b>」，清空原內容後貼上剛複製的程式碼並儲存。</li>
+              <li>上方函式選 <code>setupLedger</code> 點「<b>執行</b>」完成授權，從下方執行記錄抄下自動產生的「<b>初始帳本通行碼</b>」。</li>
+              <li>右上角「<b>部署 &gt; 新增部署作業</b>」，類型選「網頁應用程式」、執行身分選「<b>我</b>」、誰可以存取選「<b>所有人</b>」，複製 <code>/exec</code> 網址貼回上方即可！</li>
+            </ol>
+          </div>
+        </details>
+
         <hr style="border:none; border-top:1px solid var(--border); margin:14px 0;" />
         <span class="section-label">🔗 邀請伴侶／旅伴一起記帳（免設複雜權限）</span>
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">

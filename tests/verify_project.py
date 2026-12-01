@@ -258,6 +258,11 @@ class TestSharedLedgerProject(unittest.TestCase):
         self.assertIn("LockService.getScriptLock()", code_gs)
         self.assertIn("isKnownReceiptFileId_", code_gs)
         self.assertIn("text/plain;charset=utf-8", (WEB_DIR / "js" / "api.js").read_text(encoding="utf-8"))
+        self.assertEqual(
+            (WEB_DIR / "Code.gs.txt").read_text(encoding="utf-8"),
+            code_gs,
+            "web/Code.gs.txt 必須與 gas/Code.gs 內容完全同步",
+        )
 
     def test_ios_safari_no_zoom_css_and_github_workflow(self):
         css_text = (WEB_DIR / "css" / "styles.css").read_text(encoding="utf-8")
