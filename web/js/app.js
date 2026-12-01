@@ -19,6 +19,13 @@ import {
 import { compressReceiptImage, formatFileSize } from './image-utils.js';
 
 import {
+  BILL_SOURCE_LABELS,
+  suggestCategoryForBill,
+  reconcileBillsWithTransactions,
+  parsePastedStatementText,
+} from './reconcile-core.js';
+
+import {
   loadLocalSnapshot,
   saveLocalSnapshot,
   enqueueOutboxItem,
@@ -39,6 +46,16 @@ import {
 
 const MEMBER_PALETTE = ['#0F766E', '#D97706', '#2563EB', '#DB2777', '#7C3AED', '#059669'];
 
+function createDefaultGmailConfig() {
+  return {
+    query: '',
+    defaultPayer: 'm1',
+    maxThreads: 30,
+    lastSyncAt: '',
+    dailyTriggerEnabled: false,
+  };
+}
+
 const state = {
   connection: loadConnectionConfig(),
   snapshot: {
@@ -48,9 +65,12 @@ const state = {
     members: structuredCloneSafe(DEFAULT_MEMBERS),
     categories: structuredCloneSafe(DEFAULT_CATEGORIES),
     transactions: [],
+    billItems: [],
+    gmailConfig: createDefaultGmailConfig(),
   },
   outboxCount: 0,
   isSyncing: false,
+  isSyncingGmail: false,
   activeTab: 'tab-entry',
 
   // 記帳表單狀態
@@ -70,8 +90,11 @@ const state = {
     removeExistingReceipt: false,
   },
 
-  // 明細與統計篩選狀態
+  // 明細、對帳與統計篩選狀態
   historyMonth: getLocalYearMonth(),
+  reconcileMonth: getLocalYearMonth(),
+  reconcileFilter: 'pending',
+  importingBillId: null,
   statsMonth: getLocalYearMonth(),
   statsPerspective: 'all',
 };
@@ -147,6 +170,11 @@ async function bootstrapApp() {
       members: cached.members,
       categories: cached.categories,
       transactions: Array.isArray(cached.transactions) ? cached.transactions : [],
+      billItems: Array.isArray(cached.billItems) ? cached.billItems : [],
+      gmailConfig:
+        cached.gmailConfig && typeof cached.gmailConfig === 'object'
+          ? { ...createDefaultGmailConfig(), ...cached.gmailConfig }
+          : createDefaultGmailConfig(),
     };
   }
 
@@ -229,34 +257,7 @@ async function flushAndSync({ silent = false } = {}) {
     }
 
     // 合併最新雲端資料與同步期間可能剛新增的本機佇列
-    const remainingOutbox = await getOutboxItems();
-    state.outboxCount = remainingOutbox.length;
-
-    const mergedTxMap = new Map();
-    for (const tx of remoteSnapshot.transactions || []) {
-      mergedTxMap.set(tx.tx_id, tx);
-    }
-    for (const pending of remainingOutbox) {
-      mergedTxMap.set(pending.tx_id, pending);
-    }
-
-    state.snapshot = {
-      ledgerName: remoteSnapshot.ledgerName || state.snapshot.ledgerName,
-      currency: remoteSnapshot.currency || state.snapshot.currency,
-      syncVersion: remoteSnapshot.syncVersion || 1,
-      members:
-        Array.isArray(remoteSnapshot.members) && remoteSnapshot.members.length > 0
-          ? remoteSnapshot.members
-          : state.snapshot.members,
-      categories:
-        Array.isArray(remoteSnapshot.categories) && remoteSnapshot.categories.length > 0
-          ? remoteSnapshot.categories
-          : state.snapshot.categories,
-      transactions: Array.from(mergedTxMap.values()),
-    };
-
-    ensureValidCurrentMember();
-    await saveLocalSnapshot(state.snapshot);
+    await applyRemoteSnapshot(remoteSnapshot);
 
     if (!silent) {
       showToast('☁️ 已與 Google 試算表完成同步！');
@@ -269,6 +270,45 @@ async function flushAndSync({ silent = false } = {}) {
     state.isSyncing = false;
     renderAll();
   }
+}
+
+async function applyRemoteSnapshot(remoteSnapshot) {
+  if (!remoteSnapshot || typeof remoteSnapshot !== 'object') return;
+  const remainingOutbox = await getOutboxItems();
+  state.outboxCount = remainingOutbox.length;
+
+  const mergedTxMap = new Map();
+  for (const tx of remoteSnapshot.transactions || []) {
+    mergedTxMap.set(tx.tx_id, tx);
+  }
+  for (const pending of remainingOutbox) {
+    mergedTxMap.set(pending.tx_id, pending);
+  }
+
+  state.snapshot = {
+    ledgerName: remoteSnapshot.ledgerName || state.snapshot.ledgerName,
+    currency: remoteSnapshot.currency || state.snapshot.currency,
+    syncVersion: remoteSnapshot.syncVersion || state.snapshot.syncVersion || 1,
+    members:
+      Array.isArray(remoteSnapshot.members) && remoteSnapshot.members.length > 0
+        ? remoteSnapshot.members
+        : state.snapshot.members,
+    categories:
+      Array.isArray(remoteSnapshot.categories) && remoteSnapshot.categories.length > 0
+        ? remoteSnapshot.categories
+        : state.snapshot.categories,
+    transactions: Array.from(mergedTxMap.values()),
+    billItems: Array.isArray(remoteSnapshot.billItems)
+      ? remoteSnapshot.billItems
+      : state.snapshot.billItems || [],
+    gmailConfig:
+      remoteSnapshot.gmailConfig && typeof remoteSnapshot.gmailConfig === 'object'
+        ? { ...createDefaultGmailConfig(), ...remoteSnapshot.gmailConfig }
+        : state.snapshot.gmailConfig || createDefaultGmailConfig(),
+  };
+
+  ensureValidCurrentMember();
+  await saveLocalSnapshot(state.snapshot);
 }
 
 function ensureValidCurrentMember() {
@@ -293,6 +333,7 @@ function renderAll() {
   renderEntryTab();
   renderFilterOptions();
   renderHistoryTab();
+  renderReconcileTab();
   renderSplitTab();
   renderStatsTab();
 }
@@ -700,6 +741,243 @@ function renderTxItemHtml(tx) {
         <div class="tx-amount ${escapeHtml(tx.type)}">${signPrefix}${currencyLabel()} ${formatAmount(tx.amount)}</div>
       </div>
     </div>
+  `;
+}
+
+function formatLastSyncLabel(isoStr) {
+  if (!isoStr) return '上次同步：尚未同步';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return `上次同步：${isoStr}`;
+  return `上次同步：${d.toLocaleString('zh-TW', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })}`;
+}
+
+function renderBillHeaderHtml(bill, extraBadgeHtml = '') {
+  const srcMeta = BILL_SOURCE_LABELS[bill.source_type] || BILL_SOURCE_LABELS.other;
+  const pdfBadge = bill.has_pdf_attachment
+    ? '<span class="badge-pdf">📎 含PDF</span>'
+    : '';
+  const issuerPart = bill.issuer ? `${escapeHtml(bill.issuer)} · ` : '';
+
+  return `
+    <div class="reconcile-bill-top">
+      <div style="min-width:0; flex:1;">
+        <div class="reconcile-badges">
+          <span class="badge-source">${escapeHtml(srcMeta.icon)} ${escapeHtml(srcMeta.label)}</span>
+          ${pdfBadge}
+          ${extraBadgeHtml}
+        </div>
+        <div class="reconcile-merchant">${escapeHtml(bill.merchant || bill.gmail_subject || '未命名消費')}</div>
+        <div class="reconcile-meta">${issuerPart}${escapeHtml(bill.bill_date || '')}</div>
+      </div>
+      <div class="reconcile-amount">${currencyLabel()} ${formatAmount(bill.amount)}</div>
+    </div>
+  `;
+}
+
+function renderReconcileTab() {
+  const billItems = state.snapshot.billItems || [];
+  const txs = state.snapshot.transactions || [];
+
+  // 更新底部導覽待處理徽章（跨全月份計算）
+  const allResult = reconcileBillsWithTransactions(billItems, txs, { month: 'all' });
+  const badgeEl = document.getElementById('nav-reconcile-badge');
+  const totalPending = allResult.summary.pendingCount;
+  if (totalPending > 0) {
+    badgeEl.textContent = totalPending > 99 ? '99+' : String(totalPending);
+    badgeEl.style.display = 'inline-block';
+  } else {
+    badgeEl.style.display = 'none';
+  }
+
+  document.getElementById('reconcile-month-label').textContent =
+    state.reconcileMonth === 'all' ? '全部月份' : state.reconcileMonth;
+
+  const syncBtn = document.getElementById('btn-sync-gmail');
+  syncBtn.disabled = state.isSyncingGmail;
+  syncBtn.textContent = state.isSyncingGmail ? '🔄 同步 Gmail 帳單中...' : '📧 同步 Gmail 帳單';
+
+  const gmailCfg = state.snapshot.gmailConfig || createDefaultGmailConfig();
+  document.getElementById('reconcile-last-sync').textContent = formatLastSyncLabel(gmailCfg.lastSyncAt);
+
+  const result = reconcileBillsWithTransactions(billItems, txs, { month: state.reconcileMonth });
+  const { summary } = result;
+
+  document.getElementById('reconcile-summary-bar').innerHTML = `
+    <div class="reconcile-stat-cell">
+      <div class="reconcile-stat-num ${summary.pendingCount > 0 ? 'warn' : ''}">${summary.pendingCount}</div>
+      <div class="reconcile-stat-label">待處理</div>
+    </div>
+    <div class="reconcile-stat-cell">
+      <div class="reconcile-stat-num">${summary.suggestedCount}</div>
+      <div class="reconcile-stat-label">配對建議</div>
+    </div>
+    <div class="reconcile-stat-cell">
+      <div class="reconcile-stat-num ${summary.missingCount > 0 ? 'warn' : ''}">${summary.missingCount}</div>
+      <div class="reconcile-stat-label">漏記待補登</div>
+    </div>
+    <div class="reconcile-stat-cell">
+      <div class="reconcile-stat-num ${summary.reconciledCount > 0 ? 'ok' : ''}">${summary.reconciledCount}</div>
+      <div class="reconcile-stat-label">已完成</div>
+    </div>
+    <div class="reconcile-summary-total">
+      <span>帳單共 ${summary.totalBills} 筆</span>
+      <span>帳單總額 <b>${currencyLabel()} ${formatAmount(summary.totalBillAmount)}</b></span>
+    </div>
+  `;
+
+  const filterCounts = {
+    pending: summary.pendingCount,
+    reconciled: summary.reconciledCount,
+    ignored: summary.ignoredCount,
+    ledger_only: result.unmatchedLedgerTxs.length,
+  };
+  const filterNames = {
+    pending: '待處理',
+    reconciled: '已完成',
+    ignored: '已略過',
+    ledger_only: '帳本未對到',
+  };
+  document.querySelectorAll('#reconcile-filter-pills .filter-pill').forEach((btn) => {
+    const key = btn.dataset.reconcileFilter;
+    btn.classList.toggle('active', key === state.reconcileFilter);
+    if (filterNames[key] !== undefined) {
+      btn.textContent = `${filterNames[key]} (${filterCounts[key] || 0})`;
+    }
+  });
+
+  const listEl = document.getElementById('reconcile-list');
+
+  if (state.reconcileFilter === 'pending') {
+    if (result.suggestedMatches.length === 0 && result.missingInLedger.length === 0) {
+      listEl.innerHTML = `<div class="empty-hint">這個範圍沒有待處理的帳單 ✨<br/>可點擊上方「同步 Gmail 帳單」或「貼上帳單文字」匯入</div>`;
+      return;
+    }
+
+    const suggestedHtml = result.suggestedMatches
+      .map(({ bill, candidateTx, dateDiffDays }) => {
+        const cat = getCategoryById(candidateTx.category);
+        const payer = getMemberById(candidateTx.paid_by);
+        const diffLabel = dateDiffDays === 0 ? '同日' : `差 ${Math.round(dateDiffDays)} 天`;
+        return `
+          <div class="reconcile-card matched-suggestion">
+            ${renderBillHeaderHtml(bill, '<span class="badge-mini">💡 配對建議</span>')}
+            <div class="reconcile-candidate-box">
+              <div class="reconcile-candidate-title">帳本候選交易（${escapeHtml(diffLabel)}）</div>
+              <div style="font-weight:600;">
+                ${escapeHtml(cat ? cat.icon : '📦')} ${escapeHtml(cat ? cat.name : candidateTx.category || '未分類')}
+                ${candidateTx.note ? `· ${escapeHtml(candidateTx.note)}` : ''}
+              </div>
+              <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+                ${escapeHtml(candidateTx.date || '')} · ${escapeHtml(payer ? payer.name : candidateTx.paid_by || '未知')}先付 · ${currencyLabel()} ${formatAmount(candidateTx.amount)}
+              </div>
+            </div>
+            <div class="reconcile-actions-bar">
+              <button type="button" class="reconcile-btn-sm primary" data-bill-action="match" data-bill-id="${escapeHtml(bill.bill_id)}" data-tx-id="${escapeHtml(candidateTx.tx_id)}">✅ 確認配對</button>
+              <button type="button" class="reconcile-btn-sm soft-primary" data-bill-action="open-import" data-bill-id="${escapeHtml(bill.bill_id)}">➕ 當漏記補登</button>
+              <button type="button" class="reconcile-btn-sm danger" data-bill-action="ignore" data-bill-id="${escapeHtml(bill.bill_id)}">🚫 略過</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const missingHtml = result.missingInLedger
+      .map((bill) => `
+        <div class="reconcile-card missing-ledger">
+          ${renderBillHeaderHtml(bill, '<span class="badge-pdf">⚠️ 漏記待補登</span>')}
+          <div class="reconcile-actions-bar">
+            <button type="button" class="reconcile-btn-sm primary" data-bill-action="open-import" data-bill-id="${escapeHtml(bill.bill_id)}">➕ 一鍵補登進帳本</button>
+            <button type="button" class="reconcile-btn-sm danger" data-bill-action="ignore" data-bill-id="${escapeHtml(bill.bill_id)}">🚫 略過</button>
+          </div>
+        </div>
+      `)
+      .join('');
+
+    listEl.innerHTML = suggestedHtml + missingHtml;
+    return;
+  }
+
+  if (state.reconcileFilter === 'reconciled') {
+    if (result.reconciled.length === 0) {
+      listEl.innerHTML = `<div class="empty-hint">這個範圍尚無已完成對帳的帳單</div>`;
+      return;
+    }
+
+    listEl.innerHTML = result.reconciled
+      .map(({ bill, linkedTx }) => {
+        const statusLabel = bill.status === 'imported' ? '✅ 已補登' : '✅ 已配對';
+        let linkedHtml = '';
+        if (linkedTx) {
+          const cat = getCategoryById(linkedTx.category);
+          const payer = getMemberById(linkedTx.paid_by);
+          linkedHtml = `
+            <div class="reconcile-candidate-box" style="border-style:solid; border-color:var(--border);">
+              <div class="reconcile-candidate-title" style="color:var(--success);">對應帳本紀錄</div>
+              <div style="font-weight:600;">
+                ${escapeHtml(cat ? cat.icon : '📦')} ${escapeHtml(cat ? cat.name : linkedTx.category || '未分類')}
+                ${linkedTx.note ? `· ${escapeHtml(linkedTx.note)}` : ''}
+              </div>
+              <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+                ${escapeHtml(linkedTx.date || '')} · ${escapeHtml(payer ? payer.name : linkedTx.paid_by || '未知')}先付 · ${currencyLabel()} ${formatAmount(linkedTx.amount)}
+              </div>
+            </div>
+          `;
+        } else if (bill.matched_tx_id) {
+          linkedHtml = `<div class="reconcile-meta" style="margin-top:6px;">對應交易 ID：${escapeHtml(bill.matched_tx_id)}</div>`;
+        }
+
+        return `
+          <div class="reconcile-card reconciled-done">
+            ${renderBillHeaderHtml(bill, `<span class="badge-status-ok">${statusLabel}</span>`)}
+            ${linkedHtml}
+            <div class="reconcile-actions-bar">
+              <button type="button" class="reconcile-btn-sm" data-bill-action="reopen" data-bill-id="${escapeHtml(bill.bill_id)}">↩️ 取消對帳</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+    return;
+  }
+
+  if (state.reconcileFilter === 'ignored') {
+    if (result.ignored.length === 0) {
+      listEl.innerHTML = `<div class="empty-hint">這個範圍沒有已略過的帳單</div>`;
+      return;
+    }
+
+    listEl.innerHTML = result.ignored
+      .map((bill) => `
+        <div class="reconcile-card">
+          ${renderBillHeaderHtml(bill, '<span class="badge-source">🚫 已略過</span>')}
+          <div class="reconcile-actions-bar">
+            <button type="button" class="reconcile-btn-sm soft-primary" data-bill-action="reopen" data-bill-id="${escapeHtml(bill.bill_id)}">↩️ 恢復待處理</button>
+          </div>
+        </div>
+      `)
+      .join('');
+    return;
+  }
+
+  // ledger_only：帳本有記但未對到任何帳單的支出
+  const unmatchedTxs = [...result.unmatchedLedgerTxs].sort((a, b) =>
+    String(b.date || '').localeCompare(String(a.date || ''))
+  );
+  if (unmatchedTxs.length === 0) {
+    listEl.innerHTML = `<div class="empty-hint">這個範圍的帳本支出皆已對到帳單 ✨</div>`;
+    return;
+  }
+
+  listEl.innerHTML = `
+    <div style="font-size:12px; color:var(--text-muted); padding:0 4px 8px;">
+      以下為尚未配對帳單的帳本支出（例如現金消費），點擊任一筆可編輯：
+    </div>
+    ${unmatchedTxs.map((tx) => renderTxItemHtml(tx)).join('')}
   `;
 }
 
@@ -1112,6 +1390,8 @@ function openSettingsModal() {
   document.getElementById('cfg-api-url').value = state.connection.apiUrl || '';
   document.getElementById('cfg-passcode').value = state.connection.passcode || '';
   document.getElementById('cfg-ledger-name').value = state.snapshot.ledgerName || '';
+  const gmailCfg = state.snapshot.gmailConfig || createDefaultGmailConfig();
+  document.getElementById('cfg-gmail-query').value = gmailCfg.query || '';
 
   renderSettingsEditors();
   modal.classList.add('open');
@@ -1128,6 +1408,26 @@ function renderSettingsEditors() {
         }>${escapeHtml(m.name)}</option>`
     )
     .join('');
+
+  const gmailCfg = state.snapshot.gmailConfig || createDefaultGmailConfig();
+  const defaultPayerSel = document.getElementById('cfg-gmail-default-payer');
+  const preferredPayer = activeMembers.some((m) => m.member_id === gmailCfg.defaultPayer)
+    ? gmailCfg.defaultPayer
+    : activeMembers[0].member_id;
+  defaultPayerSel.innerHTML = activeMembers
+    .map(
+      (m) =>
+        `<option value="${escapeHtml(m.member_id)}" ${
+          m.member_id === preferredPayer ? 'selected' : ''
+        }>${escapeHtml(m.name)}</option>`
+    )
+    .join('');
+
+  const triggerStatusEl = document.getElementById('cfg-gmail-trigger-status');
+  const triggerBadge = gmailCfg.dailyTriggerEnabled
+    ? '<span style="color:var(--success); font-weight:700;">✅ 每日自動排程：已啟用（每日上午 8 點）</span>'
+    : '<span style="color:var(--text-muted); font-weight:700;">⏸️ 每日自動排程：未啟用</span>';
+  triggerStatusEl.innerHTML = `${triggerBadge}<br/>如需開啟或取消自動讀取，請至試算表「擴充功能 &gt; Apps Script」執行 <code>setupGmailDailyTrigger</code> 或 <code>removeGmailDailyTrigger</code>。`;
 
   const memEditor = document.getElementById('cfg-members-editor');
   memEditor.innerHTML = (state.snapshot.members || [])
@@ -1201,9 +1501,17 @@ async function saveLedgerStructureConfig() {
     }
   });
 
+  const gmailQuery = (document.getElementById('cfg-gmail-query').value || '').trim();
+  const gmailDefaultPayer = document.getElementById('cfg-gmail-default-payer').value || 'm1';
+
   state.snapshot.ledgerName = newName;
   state.snapshot.members = nextMembers;
   state.snapshot.categories = [...nextExpCats, ...incomeCats];
+  state.snapshot.gmailConfig = {
+    ...(state.snapshot.gmailConfig || createDefaultGmailConfig()),
+    query: gmailQuery,
+    defaultPayer: gmailDefaultPayer,
+  };
   ensureValidCurrentMember();
   await saveLocalSnapshot(state.snapshot);
   renderSettingsEditors();
@@ -1211,7 +1519,7 @@ async function saveLedgerStructureConfig() {
 
   if (state.connection.apiUrl && state.connection.passcode) {
     try {
-      await callGasApi({
+      const remoteSnapshot = await callGasApi({
         apiUrl: state.connection.apiUrl,
         passcode: state.connection.passcode,
         action: 'saveConfig',
@@ -1219,14 +1527,21 @@ async function saveLedgerStructureConfig() {
           ledgerName: state.snapshot.ledgerName,
           members: state.snapshot.members,
           categories: state.snapshot.categories,
+          gmailQuery,
+          gmailDefaultPayer,
         },
       });
-      showToast('☁️ 成員與分類預算已同步至 Google 試算表！');
+      await applyRemoteSnapshot(remoteSnapshot);
+      document.getElementById('cfg-gmail-query').value =
+        (state.snapshot.gmailConfig && state.snapshot.gmailConfig.query) || '';
+      renderSettingsEditors();
+      renderAll();
+      showToast('☁️ 帳本與 Gmail 對帳設定已同步至 Google 試算表！');
     } catch (err) {
       showToast(`已儲存於本機（雲端更新失敗：${err.message}）`);
     }
   } else {
-    showToast('✅ 已更新本機帳本成員與預算設定');
+    showToast('✅ 已更新本機帳本成員、預算與對帳設定');
   }
 }
 
@@ -1265,6 +1580,334 @@ function exportTransactionsCsv() {
   a.download = `${state.snapshot.ledgerName || 'ledger'}_${getLocalTodayStr()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/* ==================== 對帳同步、補登與貼上帳單 ==================== */
+
+function ensureCloudConnected() {
+  if (!state.connection.apiUrl || !state.connection.passcode) {
+    openSettingsModal();
+    showToast('請先設定 Google Apps Script 網址與帳本通行碼');
+    return false;
+  }
+  return true;
+}
+
+async function handleSyncGmailBills() {
+  if (state.isSyncingGmail) return;
+  if (!ensureCloudConnected()) return;
+
+  state.isSyncingGmail = true;
+  renderReconcileTab();
+
+  try {
+    const query = (state.snapshot.gmailConfig && state.snapshot.gmailConfig.query) || '';
+    const res = await callGasApi({
+      apiUrl: state.connection.apiUrl,
+      passcode: state.connection.passcode,
+      action: 'syncGmailBills',
+      payload: { query },
+    });
+    await applyRemoteSnapshot(res);
+    showToast(
+      `📧 掃描 ${res.fetchedEmails || 0} 封信，新增 ${res.addedItems || 0} 筆帳單（略過重複 ${res.skippedDuplicates || 0} 筆）`,
+      3800
+    );
+  } catch (err) {
+    showToast(`⚠️ ${err.message || 'Gmail 帳單同步失敗'}`, 4200);
+  } finally {
+    state.isSyncingGmail = false;
+    renderAll();
+  }
+}
+
+async function handleBillStatusAction(mode, billId, matchedTxId = '') {
+  if (!billId) return;
+  if (!ensureCloudConnected()) return;
+
+  try {
+    const payload = { bill_id: billId, mode };
+    if (mode === 'match') {
+      payload.matched_tx_id = matchedTxId;
+    }
+    const res = await callGasApi({
+      apiUrl: state.connection.apiUrl,
+      passcode: state.connection.passcode,
+      action: 'updateBillStatus',
+      payload,
+    });
+    await applyRemoteSnapshot(res);
+    renderAll();
+
+    if (mode === 'match') showToast('✅ 已確認配對帳務');
+    else if (mode === 'ignore') showToast('🚫 已略過此筆帳單');
+    else if (mode === 'reopen') showToast('↩️ 已恢復為待處理狀態');
+  } catch (err) {
+    showToast(`⚠️ ${err.message || '更新對帳狀態失敗'}`);
+  }
+}
+
+function openBillImportModal(billId) {
+  const bill = (state.snapshot.billItems || []).find((b) => b.bill_id === billId);
+  if (!bill) return;
+
+  state.importingBillId = billId;
+  const activeMembers = getActiveMembers();
+  const expenseCats = (state.snapshot.categories || [])
+    .filter((c) => c.type === 'expense')
+    .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+
+  const srcMeta = BILL_SOURCE_LABELS[bill.source_type] || BILL_SOURCE_LABELS.other;
+  document.getElementById('bill-import-summary').innerHTML = `
+    <div class="reconcile-candidate-title">${escapeHtml(srcMeta.icon)} ${escapeHtml(srcMeta.label)}${bill.issuer ? ` · ${escapeHtml(bill.issuer)}` : ''}</div>
+    <div style="font-weight:700;">${escapeHtml(bill.merchant || bill.gmail_subject || '帳單消費')}</div>
+    <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+      帳單日期：${escapeHtml(bill.bill_date || '')} · 金額：${currencyLabel()} ${formatAmount(bill.amount)}
+    </div>
+  `;
+
+  document.getElementById('bill-import-amount').value = bill.amount || '';
+  document.getElementById('bill-import-date').value = bill.bill_date || getLocalTodayStr();
+  document.getElementById('bill-import-note').value = bill.issuer
+    ? `[${bill.issuer}] ${bill.merchant || ''}`.trim()
+    : bill.merchant || '';
+
+  const suggestedCatId = suggestCategoryForBill(bill, state.snapshot.categories);
+  const catSel = document.getElementById('bill-import-category');
+  catSel.innerHTML = expenseCats
+    .map(
+      (c) =>
+        `<option value="${escapeHtml(c.cat_id)}" ${c.cat_id === suggestedCatId ? 'selected' : ''}>${escapeHtml(
+          c.icon || '📦'
+        )} ${escapeHtml(c.name)}</option>`
+    )
+    .join('');
+
+  const configuredPayer = (state.snapshot.gmailConfig && state.snapshot.gmailConfig.defaultPayer) || 'm1';
+  const defaultPayerId = activeMembers.some((m) => m.member_id === configuredPayer)
+    ? configuredPayer
+    : activeMembers[0].member_id;
+  const payerSel = document.getElementById('bill-import-payer');
+  payerSel.innerHTML = activeMembers
+    .map(
+      (m) =>
+        `<option value="${escapeHtml(m.member_id)}" ${m.member_id === defaultPayerId ? 'selected' : ''}>${escapeHtml(
+          m.name
+        )}</option>`
+    )
+    .join('');
+
+  document.getElementById('bill-import-split-mode').value = 'default_ratio';
+  renderBillImportSplitPreview();
+  document.getElementById('modal-bill-import').classList.add('open');
+}
+
+function renderBillImportSplitPreview() {
+  const activeMembers = getActiveMembers();
+  const amount = roundMoney(Number(document.getElementById('bill-import-amount').value || 0));
+  const paidBy = document.getElementById('bill-import-payer').value || activeMembers[0].member_id;
+  const splitMode = document.getElementById('bill-import-split-mode').value || 'default_ratio';
+  const box = document.getElementById('bill-import-split-preview');
+
+  if (amount <= 0) {
+    box.textContent = '請輸入大於 0 的金額以預覽分攤結果';
+    return;
+  }
+
+  const splits = computeSplitsForForm({
+    type: 'expense',
+    amount,
+    splitMode,
+    members: activeMembers,
+    selectedMemberIds: activeMembers.map((m) => m.member_id),
+    singleTargetId: paidBy,
+  });
+
+  const parts = Object.entries(splits).map(([mId, val]) => {
+    const m = getMemberById(mId);
+    return `${escapeHtml(m ? m.name : mId)}：<b>${currencyLabel()} ${formatAmount(val)}</b>`;
+  });
+  box.innerHTML = `<div style="color:var(--text-muted); margin-bottom:4px;">分攤預覽：</div><div>${parts.join(' ／ ')}</div>`;
+}
+
+async function handleConfirmBillImport() {
+  const billId = state.importingBillId;
+  if (!billId) return;
+  if (!ensureCloudConnected()) return;
+
+  const amount = roundMoney(Number(document.getElementById('bill-import-amount').value || 0));
+  if (amount <= 0) {
+    showToast('請輸入大於 0 的金額');
+    document.getElementById('bill-import-amount').focus();
+    return;
+  }
+
+  const activeMembers = getActiveMembers();
+  const paidBy = document.getElementById('bill-import-payer').value || activeMembers[0].member_id;
+  const splitMode = document.getElementById('bill-import-split-mode').value || 'default_ratio';
+  const dateStr = document.getElementById('bill-import-date').value || getLocalTodayStr();
+  const category = document.getElementById('bill-import-category').value || 'other';
+  const note = (document.getElementById('bill-import-note').value || '').trim();
+
+  const splits = computeSplitsForForm({
+    type: 'expense',
+    amount,
+    splitMode,
+    members: activeMembers,
+    selectedMemberIds: activeMembers.map((m) => m.member_id),
+    singleTargetId: paidBy,
+  });
+
+  const nowIso = new Date().toISOString();
+  const transaction = {
+    tx_id: generateTxId(),
+    status: 'active',
+    date: dateStr,
+    type: 'expense',
+    amount,
+    category,
+    paid_by: paidBy,
+    split_mode: splitMode,
+    splits_json: JSON.stringify(splits),
+    note,
+    receipt_file_id: '',
+    receipt_url: '',
+    created_by: state.connection.currentMemberId,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  const btn = document.getElementById('btn-confirm-bill-import');
+  btn.disabled = true;
+  btn.textContent = '補登中...';
+
+  try {
+    const res = await callGasApi({
+      apiUrl: state.connection.apiUrl,
+      passcode: state.connection.passcode,
+      action: 'updateBillStatus',
+      payload: {
+        bill_id: billId,
+        mode: 'import',
+        transaction,
+      },
+    });
+    await applyRemoteSnapshot(res);
+    state.importingBillId = null;
+    document.getElementById('modal-bill-import').classList.remove('open');
+    renderAll();
+    showToast('✅ 已補登進帳本並完成對帳！');
+  } catch (err) {
+    showToast(`⚠️ ${err.message || '補登失敗'}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '確認補登並完成對帳';
+  }
+}
+
+function openBillPasteModal() {
+  document.getElementById('bill-paste-issuer').value = '';
+  document.getElementById('bill-paste-source-type').value = 'credit_card';
+  document.getElementById('bill-paste-default-date').value = '';
+  document.getElementById('bill-paste-text').value = '';
+  renderBillPastePreview();
+  document.getElementById('modal-bill-paste').classList.add('open');
+}
+
+function getBillPasteFormInput() {
+  return {
+    issuer: (document.getElementById('bill-paste-issuer').value || '').trim(),
+    sourceType: document.getElementById('bill-paste-source-type').value || 'credit_card',
+    defaultDate: document.getElementById('bill-paste-default-date').value || '',
+    rawText: document.getElementById('bill-paste-text').value || '',
+  };
+}
+
+function renderBillPastePreview() {
+  const { issuer, sourceType, defaultDate, rawText } = getBillPasteFormInput();
+  const previewEl = document.getElementById('bill-paste-preview');
+  if (!rawText.trim()) {
+    previewEl.textContent = '尚未輸入明細文字';
+    return;
+  }
+
+  const parsed = parsePastedStatementText(rawText, { issuer, sourceType, defaultDate });
+  if (parsed.length === 0) {
+    previewEl.innerHTML =
+      '<span style="color:var(--warning); font-weight:700;">尚未辨識到有效明細（每行需包含日期與金額，或填寫上方預設日期）</span>';
+    return;
+  }
+
+  const totalAmt = roundMoney(parsed.reduce((acc, x) => acc + x.amount, 0));
+  const sampleHtml = parsed
+    .slice(0, 5)
+    .map(
+      (item) =>
+        `<div style="display:flex; justify-content:space-between; gap:8px; margin-top:4px; font-size:12px;">
+          <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(item.bill_date)} · ${escapeHtml(item.merchant)}</span>
+          <b>${currencyLabel()} ${formatAmount(item.amount)}</b>
+        </div>`
+    )
+    .join('');
+  const moreHtml =
+    parsed.length > 5
+      ? `<div style="font-size:12px; color:var(--text-muted); margin-top:4px;">...還有 ${parsed.length - 5} 筆</div>`
+      : '';
+
+  previewEl.innerHTML = `
+    <div style="font-weight:700; color:var(--primary);">
+      預覽解析結果：共 ${parsed.length} 筆（合計 ${currencyLabel()} ${formatAmount(totalAmt)}）
+    </div>
+    ${sampleHtml}
+    ${moreHtml}
+  `;
+}
+
+async function handleConfirmBillPaste() {
+  if (!ensureCloudConnected()) return;
+  const { issuer, sourceType, defaultDate, rawText } = getBillPasteFormInput();
+  if (!rawText.trim()) {
+    showToast('請先貼上帳單明細文字');
+    return;
+  }
+
+  const parsed = parsePastedStatementText(rawText, { issuer, sourceType, defaultDate });
+  if (parsed.length === 0) {
+    showToast('無法解析任何明細，請確認格式包含日期與金額');
+    return;
+  }
+
+  const btn = document.getElementById('btn-confirm-bill-paste');
+  btn.disabled = true;
+  btn.textContent = '匯入中...';
+
+  try {
+    const res = await callGasApi({
+      apiUrl: state.connection.apiUrl,
+      passcode: state.connection.passcode,
+      action: 'importManualBills',
+      payload: {
+        raw_text: rawText,
+        issuer,
+        source_type: sourceType,
+        default_date: defaultDate,
+      },
+    });
+    await applyRemoteSnapshot(res);
+    document.getElementById('modal-bill-paste').classList.remove('open');
+    state.reconcileFilter = 'pending';
+    renderAll();
+    switchTab('tab-reconcile');
+    showToast(
+      `📋 已匯入 ${res.addedItems || 0} 筆帳單（略過重複 ${res.skippedDuplicates || 0} 筆）`,
+      3600
+    );
+  } catch (err) {
+    showToast(`⚠️ ${err.message || '匯入帳單明細失敗'}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '匯入帳單明細';
+  }
 }
 
 /* ==================== 事件綁定 ==================== */
@@ -1467,6 +2110,75 @@ function bindDomEvents() {
     }
   });
 
+  // 對帳分頁操作與彈窗
+  document.getElementById('btn-reconcile-prev').addEventListener('click', () => {
+    state.reconcileMonth = shiftYearMonth(state.reconcileMonth, -1);
+    renderReconcileTab();
+  });
+  document.getElementById('btn-reconcile-next').addEventListener('click', () => {
+    state.reconcileMonth = shiftYearMonth(state.reconcileMonth, 1);
+    renderReconcileTab();
+  });
+  document.getElementById('btn-reconcile-all').addEventListener('click', () => {
+    state.reconcileMonth = state.reconcileMonth === 'all' ? getLocalYearMonth() : 'all';
+    renderReconcileTab();
+  });
+  document.getElementById('btn-sync-gmail').addEventListener('click', handleSyncGmailBills);
+  document.getElementById('btn-open-bill-paste').addEventListener('click', openBillPasteModal);
+
+  document.getElementById('reconcile-filter-pills').addEventListener('click', (e) => {
+    const pill = e.target.closest('[data-reconcile-filter]');
+    if (!pill) return;
+    state.reconcileFilter = pill.dataset.reconcileFilter;
+    renderReconcileTab();
+  });
+
+  document.getElementById('reconcile-list').addEventListener('click', (e) => {
+    const actionBtn = e.target.closest('[data-bill-action]');
+    if (actionBtn) {
+      const action = actionBtn.dataset.billAction;
+      const billId = actionBtn.dataset.billId;
+      const txId = actionBtn.dataset.txId || '';
+      if (action === 'open-import') {
+        openBillImportModal(billId);
+      } else {
+        handleBillStatusAction(action, billId, txId);
+      }
+      return;
+    }
+
+    const receiptBtn = e.target.closest('[data-view-receipt]');
+    if (receiptBtn) {
+      e.stopPropagation();
+      openReceiptViewer(receiptBtn.dataset.viewReceipt);
+      return;
+    }
+    const row = e.target.closest('[data-edit-tx]');
+    if (row) {
+      loadTxIntoForm(row.dataset.editTx);
+    }
+  });
+
+  // 一鍵補登彈窗事件
+  document.getElementById('btn-close-bill-import').addEventListener('click', () => {
+    state.importingBillId = null;
+    document.getElementById('modal-bill-import').classList.remove('open');
+  });
+  document.getElementById('bill-import-amount').addEventListener('input', renderBillImportSplitPreview);
+  document.getElementById('bill-import-payer').addEventListener('change', renderBillImportSplitPreview);
+  document.getElementById('bill-import-split-mode').addEventListener('change', renderBillImportSplitPreview);
+  document.getElementById('btn-confirm-bill-import').addEventListener('click', handleConfirmBillImport);
+
+  // 貼上帳單文字彈窗事件
+  document.getElementById('btn-close-bill-paste').addEventListener('click', () => {
+    document.getElementById('modal-bill-paste').classList.remove('open');
+  });
+  document.getElementById('bill-paste-issuer').addEventListener('input', renderBillPastePreview);
+  document.getElementById('bill-paste-source-type').addEventListener('change', renderBillPastePreview);
+  document.getElementById('bill-paste-default-date').addEventListener('change', renderBillPastePreview);
+  document.getElementById('bill-paste-text').addEventListener('input', renderBillPastePreview);
+  document.getElementById('btn-confirm-bill-paste').addEventListener('click', handleConfirmBillPaste);
+
   // 分帳頁一鍵結算
   document.getElementById('settlement-suggestions').addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-quick-settle-from]');
@@ -1633,6 +2345,7 @@ function bindDomEvents() {
   });
 
   document.getElementById('btn-save-ledger-cfg').addEventListener('click', saveLedgerStructureConfig);
+  document.getElementById('btn-save-gmail-cfg').addEventListener('click', saveLedgerStructureConfig);
   document.getElementById('btn-export-csv').addEventListener('click', exportTransactionsCsv);
 }
 

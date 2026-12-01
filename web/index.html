@@ -153,7 +153,37 @@
         <div id="history-list"></div>
       </section>
 
-      <!-- 分頁 3：分帳結算 -->
+      <!-- 分頁 3：對帳 -->
+      <section id="tab-reconcile" class="tab-panel">
+        <div class="month-bar">
+          <button id="btn-reconcile-prev" type="button" class="secondary-btn" style="padding:5px 11px;">◀</button>
+          <span id="reconcile-month-label" class="month-label">2026-12</span>
+          <div style="display:flex; gap:6px;">
+            <button id="btn-reconcile-all" type="button" class="secondary-btn" style="padding:5px 9px; font-size:12px;">全部</button>
+            <button id="btn-reconcile-next" type="button" class="secondary-btn" style="padding:5px 11px;">▶</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="reconcile-action-row">
+            <button id="btn-sync-gmail" type="button" class="primary-btn" style="flex:1 1 180px;">📧 同步 Gmail 帳單</button>
+            <button id="btn-open-bill-paste" type="button" class="secondary-btn" style="flex:0 0 auto;">📋 貼上帳單文字</button>
+          </div>
+          <div id="reconcile-last-sync" class="reconcile-last-sync">上次同步：尚未同步</div>
+          <div id="reconcile-summary-bar" class="reconcile-summary-bar"></div>
+        </div>
+
+        <div id="reconcile-filter-pills" class="reconcile-filter-pills" role="tablist" aria-label="對帳篩選">
+          <button type="button" class="filter-pill active" data-reconcile-filter="pending">待處理</button>
+          <button type="button" class="filter-pill" data-reconcile-filter="reconciled">已完成</button>
+          <button type="button" class="filter-pill" data-reconcile-filter="ignored">已略過</button>
+          <button type="button" class="filter-pill" data-reconcile-filter="ledger_only">帳本未對到</button>
+        </div>
+
+        <div id="reconcile-list"></div>
+      </section>
+
+      <!-- 分頁 4：分帳結算 -->
       <section id="tab-split" class="tab-panel">
         <div class="card">
           <h2 style="margin:0 0 6px; font-size:16px;">⚡ 最佳結算建議（最少轉帳次數）</h2>
@@ -169,7 +199,7 @@
         </div>
       </section>
 
-      <!-- 分頁 4：統計與預算 -->
+      <!-- 分頁 5：統計與預算 -->
       <section id="tab-stats" class="tab-panel">
         <div class="month-bar">
           <button id="btn-stats-prev" type="button" class="secondary-btn" style="padding:5px 11px;">◀</button>
@@ -202,6 +232,13 @@
         <button type="button" class="nav-btn" data-tab="tab-history">
           <span class="nav-icon">📋</span>
           <span>明細</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="tab-reconcile">
+          <span class="nav-icon-wrap">
+            <span class="nav-icon">🧾</span>
+            <span id="nav-reconcile-badge" class="nav-badge" style="display:none;"></span>
+          </span>
+          <span>對帳</span>
         </button>
         <button type="button" class="nav-btn" data-tab="tab-split">
           <span class="nav-icon">⚖️</span>
@@ -251,8 +288,9 @@
             </div>
             <ol style="margin:0; padding-left:18px; color:var(--text-muted); font-size:12px;">
               <li>在電腦瀏覽器打開試算表，點選上方「<b>擴充功能 &gt; Apps Script</b>」，清空原內容後貼上剛複製的程式碼並儲存。</li>
-              <li>上方函式選 <code>setupLedger</code> 點「<b>執行</b>」完成授權，從下方執行記錄抄下自動產生的「<b>初始帳本通行碼</b>」。</li>
+              <li>上方函式選 <code>setupLedger</code> 點「<b>執行</b>」完成授權（包含試算表、雲端硬碟與 Gmail 唯讀權限），從下方執行記錄抄下自動產生的「<b>初始帳本通行碼</b>」。</li>
               <li>右上角「<b>部署 &gt; 新增部署作業</b>」，類型選「網頁應用程式」、執行身分選「<b>我</b>」、誰可以存取選「<b>所有人</b>」，複製 <code>/exec</code> 網址貼回上方即可！</li>
+              <li><b>更新提示</b>：若之後更新 <code>Code.gs</code>，請先重跑一次 <code>setupLedger</code> 完成新增的 Gmail 權限授權，再透過「<b>管理部署作業 &gt; 建立新版本</b>」發布。</li>
             </ol>
           </div>
         </details>
@@ -288,6 +326,21 @@
         <button id="btn-add-category" type="button" class="secondary-btn" style="margin-top:8px;">+ 新增支出分類</button>
       </div>
 
+      <!-- Gmail 帳單對帳設定 -->
+      <div class="card" style="padding:14px;">
+        <span class="section-label">📧 Gmail 帳單對帳設定</span>
+        <div class="form-field">
+          <span class="section-label" style="font-size:12px;">Gmail 搜尋條件（Query）</span>
+          <input id="cfg-gmail-query" type="text" class="text-input" placeholder="(帳單 OR 電子帳單 OR 對帳單) newer_than:65d" />
+        </div>
+        <div class="form-field">
+          <span class="section-label" style="font-size:12px;">一鍵補登預設付款人</span>
+          <select id="cfg-gmail-default-payer" class="select-input"></select>
+        </div>
+        <div id="cfg-gmail-trigger-status" style="font-size:12px; color:var(--text-muted); margin-bottom:10px; line-height:1.5;"></div>
+        <button id="btn-save-gmail-cfg" type="button" class="primary-btn">儲存設定至雲端</button>
+      </div>
+
       <!-- 匯出 CSV 備份 -->
       <div class="card" style="padding:14px;">
         <span class="section-label">📥 資料備份</span>
@@ -308,6 +361,98 @@
       <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center;">
         <a id="receipt-drive-link" href="#" target="_blank" rel="noopener" style="font-size:13px; color:var(--primary); display:none;">在 Google 雲端硬碟開啟原檔 ↗</a>
       </div>
+    </div>
+  </div>
+
+  <!-- 一鍵補登帳單進帳本 Modal -->
+  <div id="modal-bill-import" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>➕ 一鍵補登進帳本</h2>
+        <button id="btn-close-bill-import" type="button" class="secondary-btn" style="padding:5px 12px;">關閉</button>
+      </div>
+
+      <div id="bill-import-summary" class="reconcile-candidate-box" style="margin-top:0; margin-bottom:12px;"></div>
+
+      <div class="form-field">
+        <span class="section-label">金額</span>
+        <input id="bill-import-amount" type="number" inputmode="decimal" step="any" min="0" class="text-input" />
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <span class="section-label">日期</span>
+          <input id="bill-import-date" type="date" class="text-input" />
+        </div>
+        <div>
+          <span class="section-label">分類</span>
+          <select id="bill-import-category" class="select-input"></select>
+        </div>
+      </div>
+
+      <div class="form-field">
+        <span class="section-label">備註</span>
+        <input id="bill-import-note" type="text" class="text-input" placeholder="商家或消費備註" />
+      </div>
+
+      <div class="form-row-2" style="grid-template-columns: 1fr 1fr;">
+        <div>
+          <span class="section-label">付款人</span>
+          <select id="bill-import-payer" class="select-input"></select>
+        </div>
+        <div>
+          <span class="section-label">分攤方式</span>
+          <select id="bill-import-split-mode" class="select-input">
+            <option value="default_ratio">預設比例</option>
+            <option value="equal">全員均分</option>
+            <option value="self">付款人獨享</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="bill-import-split-preview" class="split-preview-box"></div>
+
+      <button id="btn-confirm-bill-import" type="button" class="primary-btn">確認補登並完成對帳</button>
+    </div>
+  </div>
+
+  <!-- 貼上帳單文字 Modal -->
+  <div id="modal-bill-paste" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2>📋 貼上帳單文字（支援加密 PDF）</h2>
+        <button id="btn-close-bill-paste" type="button" class="secondary-btn" style="padding:5px 12px;">關閉</button>
+      </div>
+
+      <div class="form-field">
+        <span class="section-label">發行銀行／單位名稱</span>
+        <input id="bill-paste-issuer" type="text" class="text-input" placeholder="如：玉山銀行、台灣電力公司" />
+      </div>
+
+      <div class="form-row-2" style="grid-template-columns: 1fr 1fr;">
+        <div>
+          <span class="section-label">來源類型</span>
+          <select id="bill-paste-source-type" class="select-input">
+            <option value="credit_card">💳 信用卡</option>
+            <option value="utility">💡 水電瓦斯</option>
+            <option value="telecom">📱 電信網路</option>
+            <option value="fixed">🔁 固定帳單</option>
+          </select>
+        </div>
+        <div>
+          <span class="section-label">預設日期（選填）</span>
+          <input id="bill-paste-default-date" type="date" class="text-input" />
+        </div>
+      </div>
+
+      <div class="form-field">
+        <span class="section-label">貼上消費明細文字（每行一筆，如：11/10 全聯福利中心 520）</span>
+        <textarea id="bill-paste-text" rows="6" class="textarea-input" placeholder="11/10 全聯福利中心 520&#10;11/12 星巴克 165&#10;2026/11/15 中華電信 999"></textarea>
+      </div>
+
+      <div id="bill-paste-preview" class="bill-paste-preview">尚未輸入明細文字</div>
+
+      <button id="btn-confirm-bill-paste" type="button" class="primary-btn">匯入帳單明細</button>
     </div>
   </div>
 

@@ -3,7 +3,7 @@
  * 支援 GitHub Pages 子目錄部署與 iPhone 主畫面離線開啟
  */
 
-const CACHE_NAME = 'shared-ledger-shell-v1';
+const CACHE_NAME = 'shared-ledger-shell-v2';
 const RELATIVE_ASSETS = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const RELATIVE_ASSETS = [
   './css/styles.css',
   './js/app.js',
   './js/ledger-core.js',
+  './js/reconcile-core.js',
   './js/db.js',
   './js/api.js',
   './js/image-utils.js',

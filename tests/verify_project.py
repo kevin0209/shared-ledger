@@ -218,15 +218,32 @@ class TestSharedLedgerProject(unittest.TestCase):
         missing = referenced_ids - html_ids
         self.assertEqual(missing, set(), f"app.js 引用了 index.html 不存在的 ID: {missing}")
 
-        # 檢查底部導覽 data-tab 對應的 section ID 皆存在
+        # 檢查底部導覽 data-tab 對應的 section ID 皆存在（含獨立「對帳」頁籤）
         tab_targets = set(re.findall(r'data-tab="([^"]+)"', html_text))
-        self.assertEqual(tab_targets, {"tab-entry", "tab-history", "tab-split", "tab-stats"})
+        self.assertEqual(tab_targets, {"tab-entry", "tab-history", "tab-reconcile", "tab-split", "tab-stats"})
         self.assertTrue(tab_targets.issubset(html_ids))
+
+        # 檢查 Gmail 帳單對帳核心 UI 元件 ID 皆存在
+        required_reconcile_ids = {
+            "tab-reconcile",
+            "btn-sync-gmail",
+            "btn-open-bill-paste",
+            "reconcile-list",
+            "reconcile-summary-bar",
+            "modal-bill-import",
+            "modal-bill-paste",
+            "cfg-gmail-query",
+            "cfg-gmail-default-payer",
+        }
+        self.assertTrue(
+            required_reconcile_ids.issubset(html_ids),
+            f"index.html 缺少對帳功能必要 ID: {required_reconcile_ids - html_ids}",
+        )
 
     def test_es_module_imports_and_exports_match(self):
         js_dir = WEB_DIR / "js"
         js_files = list(js_dir.glob("*.js"))
-        self.assertEqual(len(js_files), 5)
+        self.assertEqual(len(js_files), 6)
 
         exports_map = {f.resolve(): extract_js_exports(f.read_text(encoding="utf-8")) for f in js_files}
 
@@ -253,6 +270,13 @@ class TestSharedLedgerProject(unittest.TestCase):
         fe_actions = set(re.findall(r"action:\s*['\"]([^'\"]+)['\"]", app_js))
         gs_actions = set(re.findall(r"action\s*===\s*['\"]([^'\"]+)['\"]", code_gs))
         self.assertTrue(fe_actions.issubset(gs_actions), f"GAS 未實作前端呼叫的 action: {fe_actions - gs_actions}")
+        for required_action in ("syncGmailBills", "importManualBills", "updateBillStatus"):
+            self.assertIn(required_action, fe_actions, f"app.js 尚未接線呼叫 {required_action}")
+            self.assertIn(required_action, gs_actions, f"gas/Code.gs 未實作 {required_action}")
+
+        sw_text = (WEB_DIR / "sw.js").read_text(encoding="utf-8")
+        self.assertIn("./js/reconcile-core.js", sw_text, "sw.js 必須快取 ./js/reconcile-core.js")
+        self.assertNotIn("shared-ledger-shell-v1", sw_text, "sw.js CACHE_NAME 應升版以刷新既有 PWA 快取")
 
         # 確保 GAS 啟用 LockService 並限制 getReceiptImage 只能讀取已知收據檔案
         self.assertIn("LockService.getScriptLock()", code_gs)
@@ -268,6 +292,7 @@ class TestSharedLedgerProject(unittest.TestCase):
         css_text = (WEB_DIR / "css" / "styles.css").read_text(encoding="utf-8")
         self.assertIn("font-size: 16px;", css_text)
         self.assertIn("safe-area-inset-bottom", css_text)
+        self.assertIn("repeat(5, 1fr)", css_text, "底部導覽列應改為 5 欄以容納獨立「對帳」頁籤")
 
         wf_path = ROOT / ".github" / "workflows" / "deploy-pages.yml"
         self.assertTrue(wf_path.is_file(), "缺少 GitHub Pages workflow")
@@ -277,7 +302,7 @@ class TestSharedLedgerProject(unittest.TestCase):
 
     def test_all_js_and_gs_files_have_balanced_syntax(self):
         targets = list((WEB_DIR / "js").glob("*.js")) + [WEB_DIR / "sw.js", GAS_DIR / "Code.gs"]
-        self.assertEqual(len(targets), 7)
+        self.assertEqual(len(targets), 8)
         for f in targets:
             # 移除正規表達式字面值中可能包含的單引號/括號干擾前先做已知常數替換檢查
             text = f.read_text(encoding="utf-8")
