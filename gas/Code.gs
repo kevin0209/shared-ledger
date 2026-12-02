@@ -76,6 +76,8 @@ const BILL_HEADERS = [
   'raw_snippet',
   'created_at',
   'updated_at',
+  'owner_member_id',
+  'source_account',
 ];
 
 /**
@@ -122,7 +124,7 @@ function setupLedger() {
   txSheet.getRange('I:O').setNumberFormat('@');
   billSheet.getRange('A:E').setNumberFormat('@');
   billSheet.getRange('G:K').setNumberFormat('@');
-  billSheet.getRange('M:O').setNumberFormat('@');
+  billSheet.getRange('M:Q').setNumberFormat('@');
 
   const settings = readSettingsMap_(settingSheet);
 
@@ -311,6 +313,16 @@ function doPost(e) {
       }
     }
 
+    if (action === 'pushExternalBills') {
+      const lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+      try {
+        return jsonResponse_(pushExternalBillsInternal_(ss, settingSheet, body));
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
     if (action === 'importManualBills') {
       const lock = LockService.getScriptLock();
       lock.waitLock(15000);
@@ -392,6 +404,18 @@ function ensureSheet_(ss, name, headers) {
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#F1F5F9');
     sheet.setFrozenRows(1);
+  } else {
+    // 向下相容：若既有工作表第 1 列欄數不足或缺失尾端新表頭，自動補寫缺少的表頭而不清除既有資料列
+    const existingRow = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+    for (let c = 0; c < headers.length; c++) {
+      if (!String(existingRow[c] || '').trim()) {
+        sheet
+          .getRange(1, c + 1)
+          .setValue(headers[c])
+          .setFontWeight('bold')
+          .setBackground('#F1F5F9');
+      }
+    }
   }
   return sheet;
 }
@@ -613,6 +637,8 @@ function buildSnapshot_(ss) {
         raw_snippet: String(r[12] || ''),
         created_at: formatIsoCell_(r[13]),
         updated_at: formatIsoCell_(r[14]),
+        owner_member_id: String(r[15] || ''),
+        source_account: String(r[16] || ''),
       });
     }
   }
@@ -975,15 +1001,21 @@ function syncGmailBillsInternal_(ss, settingSheet, overrideQuery) {
         };
       });
 
-      const items = parseBillEmail_({
-        msgId: String(msg.getId() || ''),
-        subject: String(msg.getSubject() || ''),
-        from: String(msg.getFrom() || ''),
-        dateStr: formatDateCell_(msg.getDate(), tz),
-        plainBody: String(msg.getPlainBody() || ''),
-        htmlBody: String(msg.getBody() || ''),
-        attachments: attachments,
-      });
+      const items = parseBillEmail_(
+        {
+          msgId: String(msg.getId() || ''),
+          subject: String(msg.getSubject() || ''),
+          from: String(msg.getFrom() || ''),
+          dateStr: formatDateCell_(msg.getDate(), tz),
+          plainBody: String(msg.getPlainBody() || ''),
+          htmlBody: String(msg.getBody() || ''),
+          attachments: attachments,
+        },
+        {
+          owner_member_id: settings.gmail_default_payer || 'm1',
+          source_account: 'main',
+        }
+      );
 
       for (let k = 0; k < items.length; k++) {
         parsedItems.push(items[k]);
@@ -1001,6 +1033,82 @@ function syncGmailBillsInternal_(ss, settingSheet, overrideQuery) {
   snapshot.addedItems = stats.addedItems;
   snapshot.skippedDuplicates = stats.skippedDuplicates;
   return snapshot;
+}
+
+/**
+ * 接收來自副信箱獨立轉送腳本 (GmailRelay.gs) 或外部來源推送的帳單資料並去重寫入
+ */
+function pushExternalBillsInternal_(ss, settingSheet, body) {
+  const payload = body || {};
+  const ownerMemberId = String(payload.owner_member_id || '').trim();
+  const sourceAccount = String(payload.source_account || '').trim();
+  const emails = Array.isArray(payload.emails) ? payload.emails : [];
+  const preParsedItems = Array.isArray(payload.items) ? payload.items : [];
+
+  const parsedItems = [];
+  for (let i = 0; i < emails.length; i++) {
+    const email = emails[i];
+    if (!email || typeof email !== 'object') continue;
+    const items = parseBillEmail_(email, {
+      owner_member_id: ownerMemberId,
+      source_account: sourceAccount,
+    });
+    for (let k = 0; k < items.length; k++) {
+      parsedItems.push(items[k]);
+    }
+  }
+
+  for (let i = 0; i < preParsedItems.length; i++) {
+    const rawItem = preParsedItems[i];
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const itemSourceAcct = String(
+      rawItem.source_account !== undefined ? rawItem.source_account : sourceAccount
+    ).trim();
+    const itemOwnerId = String(
+      rawItem.owner_member_id !== undefined ? rawItem.owner_member_id : ownerMemberId
+    ).trim();
+    let billId = String(rawItem.bill_id || '').trim();
+    const rawMsgId = String(rawItem.gmail_msg_id || '').trim();
+    if (!billId && rawMsgId) {
+      billId = buildGmailBillId_(rawMsgId, i, itemSourceAcct);
+    }
+    if (!billId) continue;
+
+    const normalized = makeBillItem_({
+      bill_id: billId,
+      source_type: rawItem.source_type,
+      issuer: rawItem.issuer,
+      bill_date: rawItem.bill_date,
+      billing_month: rawItem.billing_month,
+      amount: rawItem.amount,
+      merchant: rawItem.merchant,
+      status: rawItem.status,
+      matched_tx_id: rawItem.matched_tx_id,
+      gmail_msg_id: rawMsgId,
+      gmail_subject: rawItem.gmail_subject,
+      has_pdf_attachment: rawItem.has_pdf_attachment,
+      raw_snippet: rawItem.raw_snippet,
+      owner_member_id: itemOwnerId,
+      source_account: itemSourceAcct,
+    });
+    if (rawItem.created_at) normalized.created_at = String(rawItem.created_at);
+    if (rawItem.updated_at) normalized.updated_at = String(rawItem.updated_at);
+    parsedItems.push(normalized);
+  }
+
+  const stats = appendBillItems_(ss, parsedItems);
+  if (stats.addedItems > 0) {
+    writeSetting_(settingSheet, 'gmail_last_sync_at', new Date().toISOString());
+    bumpSyncVersion_(settingSheet);
+  }
+
+  return {
+    ok: true,
+    fetchedEmails: emails.length,
+    addedItems: stats.addedItems,
+    skippedDuplicates: stats.skippedDuplicates,
+    sourceAccount: sourceAccount,
+  };
 }
 
 function appendBillItems_(ss, items) {
@@ -1050,6 +1158,8 @@ function appendBillItems_(ss, items) {
       String(item.raw_snippet || '').slice(0, 300),
       String(item.created_at || nowIso),
       String(item.updated_at || nowIso),
+      String(item.owner_member_id || ''),
+      String(item.source_account || ''),
     ]);
   }
 
@@ -1057,7 +1167,7 @@ function appendBillItems_(ss, items) {
     const startRow = billSheet.getLastRow() + 1;
     billSheet.getRange(startRow, 1, rowsToInsert.length, 5).setNumberFormat('@');
     billSheet.getRange(startRow, 7, rowsToInsert.length, 5).setNumberFormat('@');
-    billSheet.getRange(startRow, 13, rowsToInsert.length, 3).setNumberFormat('@');
+    billSheet.getRange(startRow, 13, rowsToInsert.length, 5).setNumberFormat('@');
     billSheet.getRange(startRow, 1, rowsToInsert.length, BILL_HEADERS.length).setValues(rowsToInsert);
   }
 
@@ -1550,6 +1660,15 @@ function parseBillingMonth_(text, billDate) {
   return String(billDate || '').slice(0, 7);
 }
 
+function buildGmailBillId_(msgId, idx, sourceAccount) {
+  const cleanAcct = String(sourceAccount || '').trim();
+  if (cleanAcct && cleanAcct !== 'main') {
+    const acctPrefix = sha256Hex_(cleanAcct).slice(0, 8);
+    return 'gmail:' + acctPrefix + ':' + msgId + ':' + idx;
+  }
+  return 'gmail:' + msgId + ':' + idx;
+}
+
 function makeBillItem_(opts) {
   const billDate = String(opts.bill_date || '');
   return {
@@ -1560,20 +1679,33 @@ function makeBillItem_(opts) {
     billing_month: String(opts.billing_month || billDate.slice(0, 7)),
     amount: Number(opts.amount || 0),
     merchant: String(opts.merchant || ''),
-    status: 'unmatched',
-    matched_tx_id: '',
+    status: String(opts.status || 'unmatched'),
+    matched_tx_id: String(opts.matched_tx_id || ''),
     gmail_msg_id: String(opts.gmail_msg_id || ''),
     gmail_subject: String(opts.gmail_subject || ''),
     has_pdf_attachment: Boolean(opts.has_pdf_attachment),
     raw_snippet: String(opts.raw_snippet || '').slice(0, 300),
+    owner_member_id: String(opts.owner_member_id || ''),
+    source_account: String(opts.source_account || ''),
   };
 }
 
 /**
  * 解析 Gmail 帳單郵件（策略 A 信用卡逐筆明細 -> 策略 B 單筆帳單摘要／加密 PDF 回退）
  */
-function parseBillEmail_(meta) {
+function parseBillEmail_(meta, options) {
   const m = meta || {};
+  const opts = options || {};
+  const ownerMemberId = String(
+    opts.owner_member_id !== undefined && opts.owner_member_id !== ''
+      ? opts.owner_member_id
+      : m.owner_member_id || ''
+  ).trim();
+  const sourceAccount = String(
+    opts.source_account !== undefined && opts.source_account !== ''
+      ? opts.source_account
+      : m.source_account || ''
+  ).trim();
   const msgId = String(m.msgId || '').trim();
   const subject = String(m.subject || '').trim();
   const from = String(m.from || '').trim();
@@ -1615,7 +1747,7 @@ function parseBillEmail_(meta) {
         if (!parsed) continue;
         detailItems.push(
           makeBillItem_({
-            bill_id: 'gmail:' + msgId + ':' + detailItems.length,
+            bill_id: buildGmailBillId_(msgId, detailItems.length, sourceAccount),
             source_type: detected.source_type,
             issuer: detected.issuer,
             bill_date: parsed.bill_date,
@@ -1626,6 +1758,8 @@ function parseBillEmail_(meta) {
             gmail_subject: subject,
             has_pdf_attachment: hasPdf,
             raw_snippet: parsed.raw_snippet,
+            owner_member_id: ownerMemberId,
+            source_account: sourceAccount,
           })
         );
       }
@@ -1648,7 +1782,7 @@ function parseBillEmail_(meta) {
 
   return [
     makeBillItem_({
-      bill_id: 'gmail:' + msgId + ':0',
+      bill_id: buildGmailBillId_(msgId, 0, sourceAccount),
       source_type: detected.source_type,
       issuer: detected.issuer,
       bill_date: billDate,
@@ -1659,6 +1793,8 @@ function parseBillEmail_(meta) {
       gmail_subject: subject,
       has_pdf_attachment: hasPdf,
       raw_snippet: (htmlText || plainBody || subject).replace(/\s+/g, ' ').trim().slice(0, 200),
+      owner_member_id: ownerMemberId,
+      source_account: sourceAccount,
     }),
   ];
 }
