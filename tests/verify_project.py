@@ -223,7 +223,7 @@ class TestSharedLedgerProject(unittest.TestCase):
         self.assertEqual(tab_targets, {"tab-entry", "tab-history", "tab-reconcile", "tab-split", "tab-stats"})
         self.assertTrue(tab_targets.issubset(html_ids))
 
-        # 檢查 Gmail 帳單對帳核心 UI 元件 ID 皆存在
+        # 檢查 Gmail 帳單對帳核心 UI 元件 ID 皆存在（含副信箱轉送腳本複製區塊）
         required_reconcile_ids = {
             "tab-reconcile",
             "btn-sync-gmail",
@@ -234,6 +234,9 @@ class TestSharedLedgerProject(unittest.TestCase):
             "modal-bill-paste",
             "cfg-gmail-query",
             "cfg-gmail-default-payer",
+            "cfg-relay-member",
+            "cfg-relay-label",
+            "btn-copy-relay-code",
         }
         self.assertTrue(
             required_reconcile_ids.issubset(html_ids),
@@ -276,7 +279,9 @@ class TestSharedLedgerProject(unittest.TestCase):
 
         sw_text = (WEB_DIR / "sw.js").read_text(encoding="utf-8")
         self.assertIn("./js/reconcile-core.js", sw_text, "sw.js 必須快取 ./js/reconcile-core.js")
+        self.assertIn("./GmailRelay.gs.txt", sw_text, "sw.js 必須快取 ./GmailRelay.gs.txt")
         self.assertNotIn("shared-ledger-shell-v1", sw_text, "sw.js CACHE_NAME 應升版以刷新既有 PWA 快取")
+        self.assertNotIn("shared-ledger-shell-v2", sw_text, "sw.js CACHE_NAME 應升版至 v3 以快取副信箱轉送腳本")
 
         # 確保 GAS 啟用 LockService 並限制 getReceiptImage 只能讀取已知收據檔案
         self.assertIn("LockService.getScriptLock()", code_gs)
@@ -287,6 +292,15 @@ class TestSharedLedgerProject(unittest.TestCase):
             code_gs,
             "web/Code.gs.txt 必須與 gas/Code.gs 內容完全同步",
         )
+        relay_gs = (GAS_DIR / "GmailRelay.gs").read_text(encoding="utf-8")
+        self.assertEqual(
+            (WEB_DIR / "GmailRelay.gs.txt").read_text(encoding="utf-8"),
+            relay_gs,
+            "web/GmailRelay.gs.txt 必須與 gas/GmailRelay.gs 內容完全同步",
+        )
+        self.assertIn("owner_member_id", app_js, "app.js 應在補登時優先套用 bill.owner_member_id")
+        self.assertIn("source_account", app_js, "app.js 應於對帳卡片顯示副信箱來源標籤 source_account")
+        self.assertIn("GmailRelay.gs.txt", app_js, "app.js 應支援一鍵複製副信箱轉送腳本 GmailRelay.gs.txt")
 
     def test_ios_safari_no_zoom_css_and_github_workflow(self):
         css_text = (WEB_DIR / "css" / "styles.css").read_text(encoding="utf-8")
@@ -301,8 +315,8 @@ class TestSharedLedgerProject(unittest.TestCase):
         self.assertIn("actions/deploy-pages@v4", wf_text)
 
     def test_all_js_and_gs_files_have_balanced_syntax(self):
-        targets = list((WEB_DIR / "js").glob("*.js")) + [WEB_DIR / "sw.js", GAS_DIR / "Code.gs"]
-        self.assertEqual(len(targets), 8)
+        targets = list((WEB_DIR / "js").glob("*.js")) + [WEB_DIR / "sw.js", GAS_DIR / "Code.gs", GAS_DIR / "GmailRelay.gs"]
+        self.assertEqual(len(targets), 9)
         for f in targets:
             # 移除正規表達式字面值中可能包含的單引號/括號干擾前先做已知常數替換檢查
             text = f.read_text(encoding="utf-8")

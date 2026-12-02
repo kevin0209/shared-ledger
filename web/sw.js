@@ -3,7 +3,7 @@
  * 支援 GitHub Pages 子目錄部署與 iPhone 主畫面離線開啟
  */
 
-const CACHE_NAME = 'shared-ledger-shell-v2';
+const CACHE_NAME = 'shared-ledger-shell-v3';
 const RELATIVE_ASSETS = [
   './',
   './index.html',
@@ -19,6 +19,7 @@ const RELATIVE_ASSETS = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './Code.gs.txt',
+  './GmailRelay.gs.txt',
 ];
 
 self.addEventListener('install', (event) => {

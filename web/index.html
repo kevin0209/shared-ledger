@@ -339,6 +339,29 @@
         </div>
         <div id="cfg-gmail-trigger-status" style="font-size:12px; color:var(--text-muted); margin-bottom:10px; line-height:1.5;"></div>
         <button id="btn-save-gmail-cfg" type="button" class="primary-btn">儲存設定至雲端</button>
+
+        <details style="margin-top:12px; background:var(--surface-alt); border:1px solid var(--border); border-radius:10px; padding:10px 12px; font-size:13px;">
+          <summary style="cursor:pointer; font-weight:700; color:var(--primary);">📬 要同時收另一個 Gmail 的帳單？（一鍵複製副信箱轉送腳本）</summary>
+          <div style="margin-top:10px; line-height:1.6;">
+            <div class="form-field" style="margin-bottom:8px;">
+              <span class="section-label" style="font-size:12px; margin-bottom:4px;">此副信箱帳單對應成員</span>
+              <select id="cfg-relay-member" class="select-input"></select>
+            </div>
+            <div class="form-field" style="margin-bottom:10px;">
+              <span class="section-label" style="font-size:12px; margin-bottom:4px;">來源信箱顯示標籤</span>
+              <input id="cfg-relay-label" type="text" class="text-input" placeholder="如：伴侶Gmail、第二信箱" />
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+              <button id="btn-copy-relay-code" type="button" class="primary-btn" style="flex:1; padding:9px 12px; font-size:13px;">📋 1. 一鍵複製副信箱腳本</button>
+              <a href="https://script.new" target="_blank" rel="noopener" class="secondary-btn" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">📝 2. 開啟 script.new ↗</a>
+            </div>
+            <ol style="margin:0; padding-left:18px; color:var(--text-muted); font-size:12px;">
+              <li>使用「副信箱」Google 帳號開啟 <a href="https://script.new" target="_blank" rel="noopener" style="color:var(--primary);">script.new</a>，貼上剛複製的腳本並儲存。</li>
+              <li>上方函式選 <code>syncRelayGmailBills</code> 點「<b>執行</b>」，完成 Gmail 與對外連線授權測試。</li>
+              <li>測試成功後選 <code>setupRelayDailyTrigger</code> 點「<b>執行</b>」，即可每日上午 8 點自動轉送新帳單！</li>
+            </ol>
+          </div>
+        </details>
       </div>
 
       <!-- 匯出 CSV 備份 -->

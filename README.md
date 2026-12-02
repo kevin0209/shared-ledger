@@ -83,6 +83,11 @@
    - **漏記待補登**：點「**➕ 一鍵補登進帳本**」會預填金額、日期、商家與推測分類，確認或調整分攤方式後即可同時建立帳務並完成對帳。
    - **已略過／已完成／帳本未對到**：透過上方篩選膠囊切換檢視，誤操作可點「**↩️ 取消對帳**」或「**↩️ 恢復待處理**」。
 3. **加密 PDF 帳單補救**：遇到受密碼保護的銀行 PDF 帳單時，先以密碼開啟 PDF 並複製消費明細文字，回到「對帳」頁籤點擊「**📋 貼上帳單文字**」，填入銀行／單位名稱與來源類型即可即時預覽解析結果並匯入對帳。
+4. **多 Gmail 帳號收信（`gas/GmailRelay.gs` ＋ `setupRelayDailyTrigger`）**：若要同時自動收取伴侶或第二個 Gmail 信箱的帳單（免建試算表、免開複雜 OAuth）：
+   - 在 App `⚙️` 設定頁的「**📧 Gmail 帳單對帳設定**」展開「**📬 要同時收另一個 Gmail 的帳單？（一鍵複製副信箱轉送腳本）**」。
+   - 選擇對應成員與來源標籤（如：`伴侶Gmail`、`第二信箱`），點擊「**📋 1. 一鍵複製副信箱腳本**」（已連線時會自動填入主帳本 `/exec` 網址、通行碼、`OWNER_MEMBER_ID`、`SOURCE_ACCOUNT` 與 `GMAIL_QUERY`；亦可手動取用 [`gas/GmailRelay.gs`](./gas/GmailRelay.gs)）。
+   - 用副信箱 Google 帳號開啟 [script.new](https://script.new) 貼上並儲存，先執行 `syncRelayGmailBills` 完成授權與首次測試，再執行 `setupRelayDailyTrigger` 開啟每日上午 8 點自動轉送（如需停用可執行 `removeRelayDailyTrigger`）。
+   - 轉送進來的帳單會在對帳卡片與補登彈窗顯示 `📬 <來源標籤>` 徽章，且「➕ 一鍵補登進帳本」會優先預設該信箱綁定的成員為付款人。
 
 ---
 
@@ -105,11 +110,14 @@ shared-ledger/
 ├── .github/workflows/deploy-pages.yml  # 自動將 web/ 部署至 GitHub Pages
 ├── gas/
 │   ├── Code.gs                         # Google Apps Script 後端 API 與一鍵初始化腳本
+│   ├── GmailRelay.gs                   # 副信箱獨立 Gmail 帳單轉送腳本（免試算表、支援排程）
 │   └── appsscript.json                 # GAS V8 執行環境與時區設定
 ├── web/
 │   ├── index.html                      # iPhone 最佳化單頁應用主體
 │   ├── manifest.webmanifest            # PWA 安裝設定檔
 │   ├── sw.js                           # Service Worker 離線快取
+│   ├── Code.gs.txt                     # 供設定頁一鍵複製的後端程式碼純文字檔
+│   ├── GmailRelay.gs.txt               # 供設定頁一鍵複製的副信箱轉送腳本範本
 │   ├── css/styles.css                  # 支援深淺色與 Safe Area 的響應式樣式
 │   ├── icons/                          # iOS apple-touch-icon 與 PWA PNG 圖示
 │   └── js/
@@ -120,5 +128,8 @@ shared-ledger/
 │       ├── api.js                      # GAS 通訊與邀請連結編解碼
 │       └── image-utils.js              # 收據照片 Canvas 自動縮圖與 JPEG 壓縮
 └── tests/
-    └── verify_project.py               # 自動化契約與語法結構檢查腳本
+    ├── verify_project.py               # 自動化契約與語法結構檢查腳本
+    ├── test_gas_bill_parser.mjs        # GAS 帳單解析與對帳寫入測試
+    ├── test_gas_relay.mjs              # 副信箱轉送與多帳號去重測試
+    └── test_reconcile_core.mjs         # 前端對帳核心與貼上明細解析測試
 ```

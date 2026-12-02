@@ -756,8 +756,15 @@ function formatLastSyncLabel(isoStr) {
   })}`;
 }
 
+function renderBillSourceAccountBadge(bill) {
+  const sourceAcc = bill && bill.source_account ? String(bill.source_account).trim() : '';
+  if (!sourceAcc || sourceAcc === 'main') return '';
+  return `<span class="badge-source">📬 ${escapeHtml(sourceAcc)}</span>`;
+}
+
 function renderBillHeaderHtml(bill, extraBadgeHtml = '') {
   const srcMeta = BILL_SOURCE_LABELS[bill.source_type] || BILL_SOURCE_LABELS.other;
+  const sourceAccountBadge = renderBillSourceAccountBadge(bill);
   const pdfBadge = bill.has_pdf_attachment
     ? '<span class="badge-pdf">📎 含PDF</span>'
     : '';
@@ -768,6 +775,7 @@ function renderBillHeaderHtml(bill, extraBadgeHtml = '') {
       <div style="min-width:0; flex:1;">
         <div class="reconcile-badges">
           <span class="badge-source">${escapeHtml(srcMeta.icon)} ${escapeHtml(srcMeta.label)}</span>
+          ${sourceAccountBadge}
           ${pdfBadge}
           ${extraBadgeHtml}
         </div>
@@ -1397,6 +1405,36 @@ function openSettingsModal() {
   modal.classList.add('open');
 }
 
+function getDefaultRelayLabel(memberId) {
+  const m = getMemberById(memberId);
+  return m && m.name ? `${m.name} Gmail` : '副信箱';
+}
+
+function toSafeJsStringLiteral(val) {
+  return JSON.stringify(String(val === undefined || val === null ? '' : val))
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function replaceRelayConfigField(source, key, value) {
+  const pattern = new RegExp(`(\\b${key}\\s*:\\s*)(['"])(?:\\\\[\\s\\S]|(?!\\2)[\\s\\S])*?\\2`);
+  const literal = toSafeJsStringLiteral(value);
+  return source.replace(pattern, (_match, prefix) => `${prefix}${literal}`);
+}
+
+function buildRelayScriptFromTemplate(
+  templateText,
+  { apiUrl, passcode, ownerMemberId, sourceAccount, gmailQuery }
+) {
+  let code = String(templateText || '');
+  if (apiUrl) code = replaceRelayConfigField(code, 'MAIN_API_URL', apiUrl);
+  if (passcode) code = replaceRelayConfigField(code, 'PASSCODE', passcode);
+  if (ownerMemberId) code = replaceRelayConfigField(code, 'OWNER_MEMBER_ID', ownerMemberId);
+  if (sourceAccount) code = replaceRelayConfigField(code, 'SOURCE_ACCOUNT', sourceAccount);
+  if (gmailQuery) code = replaceRelayConfigField(code, 'GMAIL_QUERY', gmailQuery);
+  return code;
+}
+
 function renderSettingsEditors() {
   const activeMembers = getActiveMembers();
   const meSel = document.getElementById('select-my-member');
@@ -1422,6 +1460,31 @@ function renderSettingsEditors() {
         }>${escapeHtml(m.name)}</option>`
     )
     .join('');
+
+  const relayMemberSel = document.getElementById('cfg-relay-member');
+  const prevRelayMember = relayMemberSel.value;
+  const fallbackRelayMember =
+    activeMembers.find((m) => m.member_id === 'm2') || activeMembers[1] || activeMembers[0];
+  const preferredRelayMember =
+    prevRelayMember && activeMembers.some((m) => m.member_id === prevRelayMember)
+      ? prevRelayMember
+      : fallbackRelayMember.member_id;
+  relayMemberSel.innerHTML = activeMembers
+    .map(
+      (m) =>
+        `<option value="${escapeHtml(m.member_id)}" ${
+          m.member_id === preferredRelayMember ? 'selected' : ''
+        }>${escapeHtml(m.name)}</option>`
+    )
+    .join('');
+
+  const relayLabelInput = document.getElementById('cfg-relay-label');
+  const currentRelayLabel = relayLabelInput.value.trim();
+  if (!currentRelayLabel || currentRelayLabel === (relayLabelInput.dataset.lastAutoLabel || '')) {
+    const autoLabel = getDefaultRelayLabel(preferredRelayMember);
+    relayLabelInput.value = autoLabel;
+    relayLabelInput.dataset.lastAutoLabel = autoLabel;
+  }
 
   const triggerStatusEl = document.getElementById('cfg-gmail-trigger-status');
   const triggerBadge = gmailCfg.dailyTriggerEnabled
@@ -1658,8 +1721,12 @@ function openBillImportModal(billId) {
     .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
 
   const srcMeta = BILL_SOURCE_LABELS[bill.source_type] || BILL_SOURCE_LABELS.other;
+  const sourceAccountBadge = renderBillSourceAccountBadge(bill);
   document.getElementById('bill-import-summary').innerHTML = `
-    <div class="reconcile-candidate-title">${escapeHtml(srcMeta.icon)} ${escapeHtml(srcMeta.label)}${bill.issuer ? ` · ${escapeHtml(bill.issuer)}` : ''}</div>
+    <div class="reconcile-candidate-title" style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+      <span>${escapeHtml(srcMeta.icon)} ${escapeHtml(srcMeta.label)}${bill.issuer ? ` · ${escapeHtml(bill.issuer)}` : ''}</span>
+      ${sourceAccountBadge}
+    </div>
     <div style="font-weight:700;">${escapeHtml(bill.merchant || bill.gmail_subject || '帳單消費')}</div>
     <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
       帳單日期：${escapeHtml(bill.bill_date || '')} · 金額：${currencyLabel()} ${formatAmount(bill.amount)}
@@ -1683,10 +1750,14 @@ function openBillImportModal(billId) {
     )
     .join('');
 
+  const billOwnerId = bill.owner_member_id ? String(bill.owner_member_id).trim() : '';
   const configuredPayer = (state.snapshot.gmailConfig && state.snapshot.gmailConfig.defaultPayer) || 'm1';
-  const defaultPayerId = activeMembers.some((m) => m.member_id === configuredPayer)
-    ? configuredPayer
-    : activeMembers[0].member_id;
+  let defaultPayerId = activeMembers[0].member_id;
+  if (billOwnerId && activeMembers.some((m) => m.member_id === billOwnerId)) {
+    defaultPayerId = billOwnerId;
+  } else if (activeMembers.some((m) => m.member_id === configuredPayer)) {
+    defaultPayerId = configuredPayer;
+  }
   const payerSel = document.getElementById('bill-import-payer');
   payerSel.innerHTML = activeMembers
     .map(
@@ -2261,6 +2332,59 @@ function bindDomEvents() {
       showToast('📋 已複製完整後端程式碼！請至 Google 試算表 Apps Script 貼上', 3800);
     } catch (err) {
       showToast(`⚠️ 複製失敗：${err.message || '請改由 GitHub gas/Code.gs 複製'}`);
+    }
+  });
+
+  document.getElementById('cfg-relay-member').addEventListener('change', (e) => {
+    const labelInput = document.getElementById('cfg-relay-label');
+    const curVal = labelInput.value.trim();
+    if (!curVal || curVal === (labelInput.dataset.lastAutoLabel || '')) {
+      const autoLabel = getDefaultRelayLabel(e.target.value);
+      labelInput.value = autoLabel;
+      labelInput.dataset.lastAutoLabel = autoLabel;
+    }
+  });
+
+  document.getElementById('btn-copy-relay-code').addEventListener('click', async () => {
+    try {
+      const res = await fetch('./GmailRelay.gs.txt');
+      if (!res.ok) throw new Error('讀取副信箱轉送腳本失敗');
+      const templateText = await res.text();
+
+      const apiUrl = (document.getElementById('cfg-api-url').value || '').trim() || state.connection.apiUrl || '';
+      const passcode = document.getElementById('cfg-passcode').value || state.connection.passcode || '';
+      const ownerMemberId = document.getElementById('cfg-relay-member').value || 'm2';
+      const sourceAccount =
+        (document.getElementById('cfg-relay-label').value || '').trim() ||
+        getDefaultRelayLabel(ownerMemberId) ||
+        '副信箱';
+      const gmailQuery =
+        (document.getElementById('cfg-gmail-query').value || '').trim() ||
+        (state.snapshot.gmailConfig && state.snapshot.gmailConfig.query) ||
+        '';
+
+      const relayCode = buildRelayScriptFromTemplate(templateText, {
+        apiUrl,
+        passcode,
+        ownerMemberId,
+        sourceAccount,
+        gmailQuery,
+      });
+
+      await navigator.clipboard.writeText(relayCode);
+      if (apiUrl && passcode) {
+        showToast(
+          `📋 已複製「${sourceAccount}」轉送腳本（已自動填入連線與成員設定）！請至 script.new 貼上`,
+          4200
+        );
+      } else {
+        showToast(
+          '📋 已複製副信箱轉送腳本範本！尚未連線雲端，貼上後請手動填入 MAIN_API_URL 與 PASSCODE',
+          4600
+        );
+      }
+    } catch (err) {
+      showToast(`⚠️ 複製失敗：${err.message || '請改由 GitHub gas/GmailRelay.gs 複製'}`, 4000);
     }
   });
 
